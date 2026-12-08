@@ -1,99 +1,152 @@
 # FPU-SP Single Precision
 
-This floating point unit is conform to IEEE 754-2008 standards. Supported operations are **compare**, **min-max**, **conversions**, **addition**, **subtruction**, **multiplication**, **fused multiply add**, **square root** and **division** in single precisions. Except **square root** and **division** all operations are pipelined.
+A floating point unit for single precision that conforms to the IEEE 754-2008 standard. It is available as two equivalent implementations in **SystemVerilog** and **VHDL** and is verified against Berkeley TestFloat with Verilator and NVC.
 
-This unit uses canonical **nan** (not a number) form, if it generates any **nan** as output. E.g. 0x7FC00000. Therefore extra conditions are added in order compare outputs with testfloat data correctly by **nan** generation.
+## FEATURES
 
-**Square root** and **division** calculations are using same subunit but different path (algorithm). This subunit has a generic variable **_performance_**. For functional iterations which are fast please use **1** and fixed point iterations which are slow use **0**. This unit has also own multiplier.
+- **Operations:** fused multiply add (fmadd, fmsub, fnmadd, fnmsub), addition, subtraction, multiplication, division, square root, comparison, minimum and maximum, sign injection, classification, moves and conversions between integer and single format.
+- **Rounding:** all five IEEE 754 rounding modes (RNE, RTZ, RDN, RUP, RMM).
+- **Exceptions:** all five exception flags (NV, DZ, OF, UF, NX).
+- **Subnormal numbers:** handled without extra pipeline stages, because every operand is normalized into a pseudo extended format (see **DESIGN**).
+- **NaN:** every generated NaN has the canonical form, `0x7FC00000`. The testbenches take this into account when they compare results with TestFloat.
+- **Pipeline:** all operations except division and square root are pipelined. Division and square root are iterative (see **LATENCY**).
+
+## UNITS
+
+| Unit | Function |
+| :--- | :------- |
+| `fp_unit` | top level, connects all units below |
+| `fp_exe` | decodes **op**, starts the selected unit and selects result and flags |
+| `fp_ext` | extends the operands to the pseudo extended format and classifies them |
+| `fp_fma` | fused multiply add, addition, subtraction and multiplication, pipelined |
+| `fp_fdiv` | division and square root, iterative |
+| `fp_mac` | fixed point multiply accumulate, used by `fp_fdiv` |
+| `fp_cvt` | conversions between integer and floating point |
+| `fp_cmp` | comparison LE, LT and EQ |
+| `fp_max` | minimum and maximum |
+| `fp_sgnj` | sign injection J, JN and JX |
+| `fp_rnd` | rounding, packing and exception flags of the arithmetic results |
+| `lzc_4 … lzc_128` | leading zero counters for normalization |
+| `fp_wire`, `lzc_wire` | data types of the ports |
+| `fp_lib`, `fp_func`, `lzc_lib` | component declarations and functions, VHDL only |
+
+### DIVISION AND SQUARE ROOT
+
+`fp_fdiv` computes division and square root on the same datapath with different algorithms. Its parameter (generic in VHDL) **PERFORMANCE** selects the algorithm:
+
+| PERFORMANCE | Algorithm | Speed | Area |
+| :---------: | :-------- | :---- | :--- |
+| `0` (default) | fixed point iteration, one result bit per clock cycle | slow | small, no multiplier |
+| `1` | functional iteration with table based start value | fast | uses the multiplier of `fp_mac` |
 
 ## DESIGN
 
-This floating point unit transform the single precision to the pseudo extended precision. The main benefit of this implementation is that the design needs few resources because we do not implement extension in pipeline to handle subnormal numbers. It means that all floating numbers are normalized thanks to pseudo extended precision.
+`fp_ext` converts single precision to a pseudo extended format with a 9 bit exponent and a 23 bit mantissa. The wider exponent represents every subnormal number as a normalized number, so the pipeline needs no extra logic for subnormal numbers and the design needs few resources.
 
-|        | sign | exponent | mantissa |
-|:------:|:----:|:--------:|:--------:|
+| Format | Sign | Exponent | Mantissa |
+| :----- | :--: | :------: | :------: |
 | single | 1    | 8        | 23       |
 | pseudo | 1    | 9        | 23       |
 
 ## LATENCY
 
-| comp | max | conv | add | sub | mul | fma |
-|:----:|:---:|:----:|:---:|:---:|:---:|:---:|
-| 1    | 1   | 1    | 3   | 3   | 3   | 3   |
+All latencies are in clock cycles.
 
-|performance| division | square root |
-|:---------:|:--------:|:-----------:|
-| 0         | 29       | 28          |
-| 1         | 12       | 14          |
+| Operation | Latency |
+| :-------- | :-----: |
+| comparison, minimum and maximum, conversion | 1 |
+| addition, subtraction, multiplication, fused multiply add | 3 |
+| division, PERFORMANCE `0` | 29 |
+| square root, PERFORMANCE `0` | 28 |
+| division, PERFORMANCE `1` | 12 |
+| square root, PERFORMANCE `1` | 14 |
 
-## UNIT
+## INTERFACE
 
-![fp_unit](image/fpu.svg)
+![fp_unit](image/fp_unit.svg)
 
-### SIGNALS
+### PORTS
 
-| op | type |
-|:---|:-----|
-| fmadd | $(data1*data2)+data3$ |
-| fmsub | $(data1*data2)-data3$ |
-| fnmsub | $-(data1*data2)+data3$ |
-| fnmadd | $-(data1*data2)-data3$ |
-| fadd | $data1+data2$ |
-| fsub | $data1-data2$ |
-| fmul | $data1*data2$ |
-| fdiv | $data1/data2$ |
-| fsqrt | $\sqrt{data1}$ |
+| Port                      | Direction | Width | Description                                                |
+| :------------------------ | :-------: | :---: | :--------------------------------------------------------- |
+| `reset`                   | in        | 1     | reset, active low                                          |
+| `clock`                   | in        | 1     | clock                                                      |
+| `clear`                   | in        | 1     | `1` aborts the running operation and clears the outputs    |
+| `fp_unit_i.fp_exe_i.data1` | in       | 32    | first operand                                              |
+| `fp_unit_i.fp_exe_i.data2` | in       | 32    | second operand                                             |
+| `fp_unit_i.fp_exe_i.data3` | in       | 32    | third operand, only for fused multiply add                 |
+| `fp_unit_i.fp_exe_i.op`   | in        | 19    | operation, one bit per operation, see **OPERATIONS**   |
+| `fp_unit_i.fp_exe_i.fmt`  | in        | 2     | format: `00` single                                        |
+| `fp_unit_i.fp_exe_i.rm`   | in        | 3     | rounding mode or function select, see **ENCODINGS**        |
+| `fp_unit_i.fp_exe_i.enable` | in      | 1     | `1` starts the operation                                   |
+| `fp_unit_o.fp_exe_o.result` | out     | 32    | result                                                     |
+| `fp_unit_o.fp_exe_o.flags` | out      | 5     | exception flags, see **ENCODINGS**                         |
+| `fp_unit_o.fp_exe_o.ready` | out      | 1     | `1` when **result** and **flags** are valid                |
 
-| op | rm | type |
-|:---|:---|:-----|
-| fsgnj | "000" | J |
-| fsgnj | "001" | JN |
-| fsgnj | "010" | JX |
+### OPERATIONS
 
-| op | rm | type |
-|:---|:---|:-----|
-| fcmp | "000" | LE |
-| fcmp | "001" | LT |
-| fcmp | "010" | EQ |
+Exactly one operation bit of **op** is set at a time; **op.fcvt_op** only selects the type of a conversion.
 
-| op | rm | type |
-|:---|:---|:-----|
-| fmax | "000" | MIN |
-| fmax | "001" | MAX |
+| op           | Result                         | rm                               |
+| :----------- | :----------------------------- | :------------------------------- |
+| `fmadd`      | $(data1 \times data2) + data3$  | rounding mode                    |
+| `fmsub`      | $(data1 \times data2) - data3$  | rounding mode                    |
+| `fnmsub`     | $-(data1 \times data2) + data3$ | rounding mode                    |
+| `fnmadd`     | $-(data1 \times data2) - data3$ | rounding mode                    |
+| `fadd`       | $data1 + data2$                | rounding mode                    |
+| `fsub`       | $data1 - data2$                | rounding mode                    |
+| `fmul`       | $data1 \times data2$           | rounding mode                    |
+| `fdiv`       | $data1 / data2$                | rounding mode                    |
+| `fsqrt`      | $\sqrt{data1}$                | rounding mode                    |
+| `fsgnj`      | sign injection of data1, data2 | `000` J, `001` JN, `010` JX      |
+| `fcmp`       | comparison data1, data2: 1 or 0 | `000` LE, `001` LT, `010` EQ    |
+| `fmax`       | minimum or maximum of data1, data2 | `000` MIN, `001` MAX         |
+| `fclass`     | class of data1, see **ENCODINGS** | –                             |
+| `fmv_f2i`    | data1, bits unchanged          | –                                |
+| `fmv_i2f`    | data1, bits unchanged          | –                                |
+| `fcvt_i2f`   | conversion from integer, see **CONVERSIONS** | rounding mode      |
+| `fcvt_f2i`   | conversion to integer, see **CONVERSIONS**   | rounding mode      |
 
-| op | op.fcvt_op | fmt | type |
-|:---|:-----------|:----|:-----|
-| fcvt_f2i | "00" | "00" | CONVERSION FROM FLOAT TO INT32  |
-| fcvt_f2i | "01" | "00" | CONVERSION FROM FLOAT TO UINT32 |
+### CONVERSIONS
 
-| op | op.fcvt_op | fmt | type |
-|:---|:-----------|:----|:-----|
-| fcvt_i2f | "00" | "00" | CONVERSION FROM INT32 TO FLOAT  |
-| fcvt_i2f | "01" | "00" | CONVERSION FROM UINT32 TO FLOAT |
+The conversion is selected by **op.fcvt_op** together with **fmt**.
 
-| fmt | type |
-|:----|:-----|
-| "00" | FLOAT |
+| op.fcvt_op | `fcvt_f2i` fmt `00` | `fcvt_i2f` fmt `00` |
+| :--------: | :------------------ | :------------------ |
+| `00`       | float → int32       | int32 → float       |
+| `01`       | float → uint32      | uint32 → float      |
 
-| rm | type |
-|:---|:-----|
-| "000" | RNE |
-| "001" | RTZ |
-| "010" | RDN |
-| "011" | RUP |
-| "100" | RMM |
+### ENCODINGS
 
-| flags | type |
-|:------|:-----|
-| "00001" | NX |
-| "00010" | UF |
-| "00100" | OF |
-| "01000" | DZ |
-| "10000" | NV |
+| rm    | Rounding mode                             |
+| :---: | :---------------------------------------- |
+| `000` | RNE, round to nearest, ties to even       |
+| `001` | RTZ, round towards zero                   |
+| `010` | RDN, round down towards −∞                |
+| `011` | RUP, round up towards +∞                  |
+| `100` | RMM, round to nearest, ties to max magnitude |
+
+| flags bit | 4  | 3  | 2  | 1  | 0  |
+| :-------- | :-: | :-: | :-: | :-: | :-: |
+| flag      | NV, invalid operation | DZ, divide by zero | OF, overflow | UF, underflow | NX, inexact |
+
+| fclass bit | 0  | 1  | 2  | 3  | 4  | 5  | 6  | 7  | 8  | 9  |
+| :--------- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| class      | −∞ | −normal | −subnormal | −0 | +0 | +subnormal | +normal | +∞ | signaling nan | quiet nan |
+
+## DIRECTORY STRUCTURE
+
+| Directory   | Content                                                     |
+| ----------- | ----------------------------------------------------------- |
+| **rtl**     | design files in **verilog** and **vhdl**                    |
+| **tb**      | testbenches in **verilog** and **vhdl**                     |
+| **scripts** | installation scripts of the tools and python models         |
+| **image**   | inputs and outputs of the unit                              |
+| **build**   | generated files, created by `make` and ignored by git       |
 
 ## TOOLS
 
-The installation scripts of necessary tools are located in directory **tools**. These scripts need **root** permission in order to install packages and tools for simulation and testcase generation.
+The installation scripts of necessary tools are located in directory **scripts**. These scripts need **root** permission in order to install packages and tools for simulation, formatting and testcase generation.
 
 ```console
 make tool
@@ -101,26 +154,57 @@ make tool
 
 ## GENERATE
 
-To generate test cases you could use following command:
+To generate test cases with testfloat you could use following command. The test cases are located in **build/tests**.
 
 ```console
-make generate
+make tests
 ```
 
 ## SIMULATION
 
-To simulate the design together with generated test cases you could run following command:
+The simulation targets generate missing test cases automatically. Each simulation runs in its own directory **build/sim/&lt;target&gt;**, which also holds the log **sim.log**. A simulation exits with an error if any test case fails.
+
+| Target            | Testbench     | Operations                                    |
+| ----------------- | ------------- | --------------------------------------------- |
+| `verilog-float`   | test_float    | compare, conversions                          |
+| `verilog-float-p` | test_float_p  | fused multiply add, addition, subtraction, multiplication |
+| `verilog-float-s` | test_float_s  | division, square root                         |
+| `vhdl-float`      | test_float    | compare, conversions                          |
+| `vhdl-float-p`    | test_float_p  | fused multiply add, addition, subtraction, multiplication |
+| `vhdl-float-s`    | test_float_s  | division, square root                         |
+| `verilog`         | all three     | all SystemVerilog simulations                 |
+| `vhdl`            | all three     | all VHDL simulations                          |
+| `check`           | all six       | all simulations                               |
+
+Some example executions look like as follows:
 
 ```console
-make simulate
+make verilog
+make vhdl
+make vhdl-float-s
+make -j check
 ```
 
-This command requires two options for hardware description languages **VERILOG** and **VHDL**. The possible settings of these options can be found in the makefile.
+## FORMAT
 
-Some example executions of this command look like as follows:
+To format the design files in place you could run following commands:
 
 ```console
-make simulate VERILOG=1
-make simulate VHDL=1
+make format-verilog
+make format-vhdl
+make format
 ```
 
+## OPTIONS
+
+| Variable      | Default       | Description                  |
+| ------------- | ------------- | ---------------------------- |
+| **BUILD**     | build         | directory of generated files |
+| **V**         | 0             | 1 shows the full commands    |
+| **NVC**       | nvc           | VHDL simulator               |
+| **VERILATOR** | verilator     | SystemVerilog simulator      |
+| **TESTFLOAT** | testfloat_gen | test case generator          |
+| **VERIBLE**   | verible       | SystemVerilog formatter      |
+| **VSG**       | vsg           | VHDL formatter               |
+
+`make clean` removes **build** and `make help` lists all targets.
