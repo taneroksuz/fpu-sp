@@ -61,6 +61,60 @@ All latencies are in clock cycles.
 | division, PERFORMANCE `1` | 12 |
 | square root, PERFORMANCE `1` | 14 |
 
+## FPGA RESOURCES
+
+Resources of `fp_unit` alone after place and route of the SystemVerilog implementation with a clock constraint of 35 MHz, which both values of **PERFORMANCE** meet on both boards.
+
+### DIGILENT NEXYS 4
+
+Xilinx Artix-7 xc7a100tcsg324-1, Vivado 2026.1:
+
+| Resource | PERFORMANCE `0` | PERFORMANCE `1` | Device |
+| :------- | --------------: | --------------: | -----: |
+| LUTs | 3,117 | 3,717 | 63,400 |
+| Registers (FFs) | 378 | 688 | 126,800 |
+| Slices | 901 | 1,097 | 15,850 |
+| Block RAM (36 Kb tiles) | 0 | 0 | 135 |
+| DSP48E1 | 2 | 5 | 240 |
+| Worst setup slack | 0.142 ns | 0.652 ns | – |
+
+### TERASIC DE23-LITE
+
+Altera Agilex 3 A3CZ135BB18AE7S, Quartus Prime Pro 26.3:
+
+| Resource | PERFORMANCE `0` | PERFORMANCE `1` | Device |
+| :------- | --------------: | --------------: | -----: |
+| ALMs | 1,955 | 2,212 | 45,800 |
+| ALUTs | 3,365 | 3,744 | – |
+| Registers | 434 | 804 | – |
+| M20K blocks | 0 | 0 | 353 |
+| DSP blocks | 1 | 2 | 184 |
+| Worst setup slack | 10.010 ns | 11.634 ns | – |
+
+An ALM holds up to two ALUTs and four registers, so ALMs and Xilinx LUTs cannot be compared directly. The DSP blocks of the two devices also differ in size. Quartus duplicates registers, its count is therefore higher than the one of Vivado.
+
+### REPRODUCING THE RESULTS
+
+The argument after the tool is the value of **PERFORMANCE**, both are built when it is missing. On Linux or in the bash of WSL:
+
+```console
+fpga/run.sh vivado
+fpga/run.sh quartus 0
+```
+
+In Windows PowerShell:
+
+```powershell
+.\fpga\run.ps1 vivado
+.\fpga\run.ps1 quartus 0
+```
+
+Vivado or Quartus has to be on `PATH`; the environment variables `VIVADO` and `QUARTUS_SH` override the commands. On WSL, `run.sh` uses the Windows installation when there is no Linux one. If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File fpga\run.ps1 vivado`.
+
+The table is printed at the end and written with the reports to **build/fpga/&lt;tool&gt;**, or to `FPGA_BUILD` when it is set. The Windows tools cannot keep their projects on the WSL share, so for a checkout there they go to `%LOCALAPPDATA%\fpu-sp\fpga\<tool>`.
+
+The unit has more ports than the packages of the boards have pins. Therefore `fpga/rtl/top.sv` shifts the operands in and the result out serially; its registers are not part of the tables. The flow measures the unit and has no pin assignments, it does not write a bitstream.
+
 ## INTERFACE
 
 ![fp_unit](image/fp_unit.svg)
@@ -141,6 +195,7 @@ The conversion is selected by **op.fcvt_op** together with **fmt**.
 | **rtl**     | design files in **verilog** and **vhdl**                    |
 | **tb**      | testbenches in **verilog** and **vhdl**                     |
 | **scripts** | installation scripts of the tools and python models         |
+| **fpga**    | implementation for Nexys 4 (Vivado) and DE23-Lite (Quartus) |
 | **image**   | inputs and outputs of the unit                              |
 | **build**   | generated files, created by `make` and ignored by git       |
 
